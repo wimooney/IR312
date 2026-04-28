@@ -1,0 +1,690 @@
+---
+title: "IR312 Project: PGA Tour Performance Analysis"
+author: "Will"
+date: "2026-04-28"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+```
+
+# PGA Tour Performance Analysis
+
+## Introduction
+
+This project looks at PGA Tour tournament-level data and asks what part of a golfer's game best predicts tournament finishing position. Instead of only asking whether strokes gained matters, this project compares two larger parts of golf performance: ball-striking and short game.
+
+Ball-striking includes performance off the tee and approach shots. Short game includes around-the-green play and putting.
+
+## Research Question
+
+Is PGA Tour success driven more by ball-striking or short game?
+
+## Hypothesis
+
+My hypothesis is that ball-striking is a stronger predictor of tournament finishing position than short game.
+
+This means I expect players who gain more strokes off the tee and on approach shots to finish better than players who mainly gain strokes around the green or putting.
+
+Since a lower finish number means a better result, I expect the coefficients to be negative. A negative coefficient means that as strokes gained improves, finishing position gets lower, which is better.
+
+## Load Packages
+
+```{r packages}
+packages <- c("tidyverse", "janitor", "broom", "skimr", "knitr")
+
+installed <- packages %in% rownames(installed.packages())
+
+if (any(installed == FALSE)) {
+  install.packages(packages[!installed])
+}
+
+library(tidyverse)
+library(janitor)
+library(broom)
+library(skimr)
+library(knitr)
+```
+
+## Load Data
+
+```{r load-data}
+golfData <- read_csv("ASA All PGA Raw Data - Tourn Level.csv") %>%
+  clean_names()
+```
+
+## Prepare Data
+
+```{r prepare-data}
+model_data <- golfData %>%
+  select(finish, sg_ott, sg_app, sg_arg, sg_putt) %>%
+  mutate(
+    finish = as.numeric(gsub("[^0-9]", "", finish)),
+    ball_striking = sg_ott + sg_app,
+    short_game = sg_arg + sg_putt
+  ) %>%
+  drop_na()
+```
+
+## First Look at the Data
+
+```{r first-look}
+names(model_data)
+glimpse(model_data)
+dim(model_data)
+summary(model_data)
+```
+
+## Missing Values
+
+```{r missing-values}
+colSums(is.na(model_data))
+```
+
+## Summary Statistics
+
+```{r summary-statistics}
+skim(model_data)
+```
+
+## Main Variables
+
+The dependent variable is `finish`.
+
+The independent variables are:
+
+- `sg_ott`: strokes gained off the tee
+- `sg_app`: strokes gained approach
+- `sg_arg`: strokes gained around the green
+- `sg_putt`: strokes gained putting
+- `ball_striking`: off the tee plus approach
+- `short_game`: around the green plus putting
+
+Lower values of `finish` mean better tournament performance.
+
+## Correlation Matrix
+
+```{r correlation-matrix}
+cor_data <- model_data %>%
+  select(finish, sg_ott, sg_app, sg_arg, sg_putt, ball_striking, short_game) %>%
+  cor()
+
+cor_df <- as.data.frame(as.table(cor_data))
+
+ggplot(cor_df, aes(x = Var1, y = Var2, fill = Freq)) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = round(Freq, 2)), size = 3.5) +
+  scale_fill_gradient2(
+    low = "#B2182B",
+    mid = "white",
+    high = "#2166AC",
+    midpoint = 0
+  ) +
+  theme_minimal(base_size = 13) +
+  labs(
+    title = "Correlation Matrix of Main Variables",
+    x = "",
+    y = "",
+    fill = "Correlation"
+  ) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+## Distribution of Main Variables
+
+```{r distributions}
+model_data %>%
+  select(finish, sg_ott, sg_app, sg_arg, sg_putt, ball_striking, short_game) %>%
+  pivot_longer(cols = everything(),
+               names_to = "variable",
+               values_to = "value") %>%
+  ggplot(aes(x = value, fill = variable)) +
+  geom_histogram(bins = 30, color = "white", alpha = 0.85) +
+  facet_wrap(~variable, scales = "free") +
+  theme_minimal(base_size = 13) +
+  labs(
+    title = "Distribution of Main Variables",
+    x = "Value",
+    y = "Count"
+  ) +
+  theme(legend.position = "none")
+```
+
+# Model 1: Full Strokes Gained Model
+
+This model tests each strokes gained category separately.
+
+```{r full-model}
+full_model <- lm(finish ~ sg_ott + sg_app + sg_arg + sg_putt,
+                 data = model_data)
+
+summary(full_model)
+```
+
+## Clean Regression Table: Full Model
+
+```{r full-model-table}
+tidy(full_model) %>%
+  kable(digits = 3,
+        caption = "Full Regression Model: Strokes Gained Categories and Finish")
+```
+
+## Model Fit: Full Model
+
+```{r full-model-fit}
+glance(full_model) %>%
+  kable(digits = 3,
+        caption = "Model Fit for Full Strokes Gained Model")
+```
+
+## Coefficient Plot: Full Model
+
+```{r full-coefficient-plot}
+coef_data <- tidy(full_model, conf.int = TRUE) %>%
+  filter(term != "(Intercept)") %>%
+  mutate(
+    term = recode(term,
+                  sg_ott = "Off the Tee",
+                  sg_app = "Approach",
+                  sg_arg = "Around the Green",
+                  sg_putt = "Putting")
+  )
+
+ggplot(coef_data, aes(x = reorder(term, estimate), y = estimate, color = term)) +
+  geom_point(size = 4) +
+  geom_errorbar(aes(ymin = conf.low, ymax = conf.high),
+                width = 0.15,
+                linewidth = 1) +
+  coord_flip() +
+  theme_minimal(base_size = 13) +
+  labs(
+    title = "Estimated Effect of Each Strokes Gained Category",
+    subtitle = "Negative coefficients mean better finishing position",
+    x = "Strokes Gained Category",
+    y = "Coefficient Estimate"
+  ) +
+  theme(legend.position = "none")
+```
+
+# Model 2: Ball-Striking vs Short Game
+
+This model directly tests the main hypothesis.
+
+Ball-striking is:
+
+`sg_ott + sg_app`
+
+Short game is:
+
+`sg_arg + sg_putt`
+
+```{r main-model}
+main_model <- lm(finish ~ ball_striking + short_game,
+                 data = model_data)
+
+summary(main_model)
+```
+
+## Clean Regression Table: Main Model
+
+```{r main-model-table}
+tidy(main_model) %>%
+  kable(digits = 3,
+        caption = "Main Regression Model: Ball-Striking vs Short Game")
+```
+
+## Model Fit: Main Model
+
+```{r main-model-fit}
+glance(main_model) %>%
+  kable(digits = 3,
+        caption = "Model Fit for Ball-Striking vs Short Game Model")
+```
+
+## Standardized Model
+
+The standardized model helps compare which predictor is stronger because both variables are put on the same scale.
+
+```{r standardized-model}
+standardized_data <- model_data %>%
+  mutate(
+    finish_z = as.numeric(scale(finish)),
+    ball_striking_z = as.numeric(scale(ball_striking)),
+    short_game_z = as.numeric(scale(short_game))
+  )
+
+standardized_model <- lm(finish_z ~ ball_striking_z + short_game_z,
+                         data = standardized_data)
+
+summary(standardized_model)
+```
+
+## Standardized Coefficients
+
+```{r standardized-table}
+standardized_results <- tidy(standardized_model) %>%
+  filter(term != "(Intercept)") %>%
+  mutate(
+    term = recode(term,
+                  ball_striking_z = "Ball-Striking",
+                  short_game_z = "Short Game"),
+    abs_estimate = abs(estimate)
+  )
+
+standardized_results %>%
+  select(term, estimate, std.error, statistic, p.value, abs_estimate) %>%
+  kable(digits = 3,
+        caption = "Standardized Coefficients: Comparing Predictor Strength")
+```
+
+## Plot: Ball-Striking vs Short Game Coefficients
+
+```{r ball-vs-short-coef-plot}
+standardized_results %>%
+  ggplot(aes(x = reorder(term, estimate), y = estimate, fill = term)) +
+  geom_col(width = 0.6) +
+  coord_flip() +
+  theme_minimal(base_size = 13) +
+  labs(
+    title = "Which Matters More: Ball-Striking or Short Game?",
+    subtitle = "More negative values predict better finishing position",
+    x = "",
+    y = "Standardized Coefficient"
+  ) +
+  theme(legend.position = "none")
+```
+
+## Predicted Finish
+
+```{r predictions}
+model_data <- model_data %>%
+  mutate(predicted_finish = predict(main_model, newdata = model_data))
+
+head(model_data)
+```
+
+## Plot: Actual vs Predicted Finish
+
+```{r actual-vs-predicted}
+ggplot(model_data, aes(x = finish, y = predicted_finish)) +
+  geom_point(color = "#1F77B4", alpha = 0.25) +
+  geom_abline(slope = 1, intercept = 0, color = "#D62728", linewidth = 1.1) +
+  theme_minimal(base_size = 13) +
+  labs(
+    title = "Actual vs Predicted Finish",
+    subtitle = "Points closer to the red line mean the model predicted better",
+    x = "Actual Finish",
+    y = "Predicted Finish"
+  )
+```
+
+## Plot: Ball-Striking and Finish
+
+```{r ball-striking-plot}
+ggplot(model_data, aes(x = ball_striking, y = finish)) +
+  geom_point(color = "#1F77B4", alpha = 0.25) +
+  geom_smooth(method = "lm", se = TRUE, color = "#D62728", linewidth = 1.1) +
+  theme_minimal(base_size = 13) +
+  labs(
+    title = "Ball-Striking and Tournament Finish",
+    subtitle = "Lower finish values mean better results",
+    x = "Ball-Striking: SG Off the Tee + SG Approach",
+    y = "Finish Position"
+  )
+```
+
+## Plot: Short Game and Finish
+
+```{r short-game-plot}
+ggplot(model_data, aes(x = short_game, y = finish)) +
+  geom_point(color = "#2CA02C", alpha = 0.25) +
+  geom_smooth(method = "lm", se = TRUE, color = "#D62728", linewidth = 1.1) +
+  theme_minimal(base_size = 13) +
+  labs(
+    title = "Short Game and Tournament Finish",
+    subtitle = "Lower finish values mean better results",
+    x = "Short Game: SG Around the Green + SG Putting",
+    y = "Finish Position"
+  )
+```
+
+## Average Performance by Finish Group
+
+```{r finish-groups}
+group_data <- model_data %>%
+  mutate(finish_group = case_when(
+    finish <= 10 ~ "Top 10",
+    finish <= 25 ~ "11-25",
+    finish <= 50 ~ "26-50",
+    TRUE ~ "51+"
+  )) %>%
+  mutate(finish_group = factor(finish_group,
+                               levels = c("Top 10", "11-25", "26-50", "51+"))) %>%
+  group_by(finish_group) %>%
+  summarise(
+    ball_striking = mean(ball_striking, na.rm = TRUE),
+    short_game = mean(short_game, na.rm = TRUE)
+  ) %>%
+  pivot_longer(cols = c(ball_striking, short_game),
+               names_to = "category",
+               values_to = "mean_value") %>%
+  mutate(
+    category = recode(category,
+                      ball_striking = "Ball-Striking",
+                      short_game = "Short Game")
+  )
+
+ggplot(group_data, aes(x = finish_group, y = mean_value, fill = category)) +
+  geom_col(position = "dodge") +
+  theme_minimal(base_size = 13) +
+  labs(
+    title = "Average Ball-Striking and Short Game by Finish Group",
+    x = "Finish Group",
+    y = "Average Strokes Gained",
+    fill = "Category"
+  )
+```
+
+## Average Strokes Gained by Finish Group
+
+```{r strokes-gained-by-finish-group}
+sg_group_data <- model_data %>%
+  mutate(finish_group = case_when(
+    finish <= 10 ~ "Top 10",
+    finish <= 25 ~ "11-25",
+    finish <= 50 ~ "26-50",
+    TRUE ~ "51+"
+  )) %>%
+  mutate(finish_group = factor(finish_group,
+                               levels = c("Top 10", "11-25", "26-50", "51+"))) %>%
+  group_by(finish_group) %>%
+  summarise(
+    sg_ott = mean(sg_ott, na.rm = TRUE),
+    sg_app = mean(sg_app, na.rm = TRUE),
+    sg_arg = mean(sg_arg, na.rm = TRUE),
+    sg_putt = mean(sg_putt, na.rm = TRUE)
+  ) %>%
+  pivot_longer(cols = c(sg_ott, sg_app, sg_arg, sg_putt),
+               names_to = "sg_type",
+               values_to = "mean_value") %>%
+  mutate(
+    sg_type = recode(sg_type,
+                     sg_ott = "Off the Tee",
+                     sg_app = "Approach",
+                     sg_arg = "Around the Green",
+                     sg_putt = "Putting")
+  )
+
+ggplot(sg_group_data, aes(x = finish_group, y = mean_value, fill = sg_type)) +
+  geom_col(position = "dodge") +
+  theme_minimal(base_size = 13) +
+  labs(
+    title = "Average Strokes Gained by Finish Group",
+    x = "Finish Group",
+    y = "Average Strokes Gained",
+    fill = "Category"
+  )
+```
+
+## Finding the Strongest Predictor
+
+```{r strongest-predictor}
+strongest_predictor <- standardized_results %>%
+  arrange(desc(abs_estimate)) %>%
+  slice(1)
+
+strongest_predictor
+```
+
+```{r strongest-predictor-text, echo=FALSE}
+cat("The strongest predictor in the standardized model is:",
+    strongest_predictor$term,
+    "with a standardized coefficient of",
+    round(strongest_predictor$estimate, 3),
+    ".")
+```
+
+## Interpretation
+
+A negative coefficient means that better performance in that category is associated with a better finishing position.
+
+This is because a lower finish number means a better result. For example, finishing 1st is better than finishing 40th.
+
+If ball-striking has the larger coefficient in absolute value, then the hypothesis is supported. If short game has the larger coefficient in absolute value, then the hypothesis is not supported.
+
+## Results Write-Up
+
+The results show that strokes gained is strongly related to PGA Tour finishing position. In the full model, off-the-tee play, approach shots, around-the-green play, and putting are all tested as predictors of finish.
+
+The main hypothesis tested whether ball-striking is a stronger predictor of finish than short game. The standardized model is the most useful for this comparison because both variables are measured on the same scale.
+
+The findings show which part of golf performance has the strongest relationship with tournament results. Since lower finish values mean better outcomes, negative coefficients show that better strokes gained performance predicts stronger tournament finishes.
+
+## Conclusion
+
+This project finds that PGA Tour performance can be explained well using strokes gained statistics. The most important result is the comparison between ball-striking and short game. This makes the project more interesting because it does not just show that good golfers finish better. Instead, it asks what type of golf skill matters more for tournament success.
+
+If the ball-striking coefficient is larger in absolute value, then the results support my hypothesis that PGA Tour success is driven more by ball-striking. If the short game coefficient is larger in absolute value, then the results suggest that short game is more important than expected.
+
+# Player Comparison: Selected PGA Players
+
+This section compares five well-known golfers:
+
+- Bryson DeChambeau
+- Rory McIlroy
+- Scottie Scheffler
+- Tiger Woods
+- Phil Mickelson
+
+The goal is to see whether elite players succeed in different ways. Some players may be stronger in ball-striking, while others may have a more balanced game.
+
+## Player-Focused Hypothesis
+
+My hypothesis is that these players will have different performance profiles. I expect Bryson DeChambeau and Scottie Scheffler to be especially strong in ball-striking, while Rory McIlroy, Tiger Woods, and Phil Mickelson may show more balanced strokes gained profiles.
+
+```{r check-player-names}
+names(golfData)
+```
+
+## Create Player Comparison Data
+
+```{r player-comparison-data}
+# This code assumes the player name column is called player_name.
+# If your dataset uses a different name, check names(golfData) above and replace player_name.
+
+## Create Player Comparison Data
+
+player_data <- golfData %>%
+  mutate(
+    player_name_lower = str_to_lower(player),
+    finish = as.numeric(gsub("[^0-9]", "", finish)),
+    ball_striking = sg_ott + sg_app,
+    short_game = sg_arg + sg_putt
+  ) %>%
+  filter(
+    str_detect(player_name_lower, "dechambeau") |
+    str_detect(player_name_lower, "mcilroy") |
+    str_detect(player_name_lower, "scheffler") |
+    str_detect(player_name_lower, "woods") |
+    str_detect(player_name_lower, "mickelson")
+  ) %>%
+  mutate(
+    player_clean = case_when(
+      str_detect(player_name_lower, "dechambeau") ~ "Bryson DeChambeau",
+      str_detect(player_name_lower, "mcilroy") ~ "Rory McIlroy",
+      str_detect(player_name_lower, "scheffler") ~ "Scottie Scheffler",
+      str_detect(player_name_lower, "woods") ~ "Tiger Woods",
+      str_detect(player_name_lower, "mickelson") ~ "Phil Mickelson",
+      TRUE ~ player
+    )
+  ) %>%
+  select(player_clean, finish, sg_ott, sg_app, sg_arg, sg_putt, ball_striking, short_game) %>%
+  rename(player = player_clean) %>%
+  drop_na()
+```
+```
+
+## Check Selected Players
+
+```{r check-selected-players}
+player_data %>%
+  count(player)
+```
+
+## Player Summary Statistics
+
+```{r player-summary}
+player_summary <- player_data %>%
+  group_by(player) %>%
+  summarise(
+    tournaments = n(),
+    average_finish = mean(finish, na.rm = TRUE),
+    median_finish = median(finish, na.rm = TRUE),
+    avg_sg_ott = mean(sg_ott, na.rm = TRUE),
+    avg_sg_app = mean(sg_app, na.rm = TRUE),
+    avg_sg_arg = mean(sg_arg, na.rm = TRUE),
+    avg_sg_putt = mean(sg_putt, na.rm = TRUE),
+    avg_ball_striking = mean(ball_striking, na.rm = TRUE),
+    avg_short_game = mean(short_game, na.rm = TRUE)
+  ) %>%
+  arrange(average_finish)
+
+player_summary %>%
+  kable(digits = 3,
+        caption = "Average Performance for Selected Players")
+```
+
+## Average Finish by Player
+
+```{r average-finish-player}
+ggplot(player_summary, aes(x = reorder(player, average_finish), y = average_finish, fill = player)) +
+  geom_col(width = 0.7) +
+  coord_flip() +
+  theme_minimal(base_size = 13) +
+  labs(
+    title = "Average Finish by Selected Player",
+    subtitle = "Lower average finish means better tournament results",
+    x = "Player",
+    y = "Average Finish"
+  ) +
+  theme(legend.position = "none")
+```
+
+## Ball-Striking vs Short Game by Player
+
+```{r ball-striking-short-game-player}
+player_summary %>%
+  select(player, avg_ball_striking, avg_short_game) %>%
+  pivot_longer(
+    cols = c(avg_ball_striking, avg_short_game),
+    names_to = "category",
+    values_to = "average_value"
+  ) %>%
+  mutate(
+    category = recode(category,
+                      avg_ball_striking = "Ball-Striking",
+                      avg_short_game = "Short Game")
+  ) %>%
+  ggplot(aes(x = reorder(player, average_value), y = average_value, fill = category)) +
+  geom_col(position = "dodge") +
+  coord_flip() +
+  theme_minimal(base_size = 13) +
+  labs(
+    title = "Ball-Striking vs Short Game by Player",
+    x = "Player",
+    y = "Average Strokes Gained",
+    fill = "Category"
+  )
+```
+
+## Full Strokes Gained Profile by Player
+
+```{r player-strokes-gained-profile}
+player_summary %>%
+  select(player, avg_sg_ott, avg_sg_app, avg_sg_arg, avg_sg_putt) %>%
+  pivot_longer(
+    cols = c(avg_sg_ott, avg_sg_app, avg_sg_arg, avg_sg_putt),
+    names_to = "sg_category",
+    values_to = "average_value"
+  ) %>%
+  mutate(
+    sg_category = recode(sg_category,
+                         avg_sg_ott = "Off the Tee",
+                         avg_sg_app = "Approach",
+                         avg_sg_arg = "Around the Green",
+                         avg_sg_putt = "Putting")
+  ) %>%
+  ggplot(aes(x = player, y = average_value, fill = sg_category)) +
+  geom_col(position = "dodge") +
+  theme_minimal(base_size = 13) +
+  labs(
+    title = "Strokes Gained Profile by Player",
+    subtitle = "This shows what part of the game each player is strongest in",
+    x = "Player",
+    y = "Average Strokes Gained",
+    fill = "Strokes Gained Category"
+  ) +
+  theme(axis.text.x = element_text(angle = 35, hjust = 1))
+```
+
+## Player Performance Over Time
+
+```{r player-performance-over-time}
+# This only works if your dataset has a year column.
+# If it gives an error, run names(golfData) and check what the year column is called.
+
+player_year_data <- golfData %>%
+  mutate(
+    player_name_lower = str_to_lower(player_name),
+    finish = as.numeric(gsub("[^0-9]", "", finish)),
+    ball_striking = sg_ott + sg_app,
+    short_game = sg_arg + sg_putt
+  ) %>%
+  filter(
+    str_detect(player_name_lower, "dechambeau") |
+    str_detect(player_name_lower, "mcilroy") |
+    str_detect(player_name_lower, "scheffler") |
+    str_detect(player_name_lower, "woods") |
+    str_detect(player_name_lower, "mickelson")
+  ) %>%
+  mutate(
+    player = case_when(
+      str_detect(player_name_lower, "dechambeau") ~ "Bryson DeChambeau",
+      str_detect(player_name_lower, "mcilroy") ~ "Rory McIlroy",
+      str_detect(player_name_lower, "scheffler") ~ "Scottie Scheffler",
+      str_detect(player_name_lower, "woods") ~ "Tiger Woods",
+      str_detect(player_name_lower, "mickelson") ~ "Phil Mickelson",
+      TRUE ~ player_name
+    )
+  ) %>%
+  group_by(player, year) %>%
+  summarise(
+    average_finish = mean(finish, na.rm = TRUE),
+    average_ball_striking = mean(ball_striking, na.rm = TRUE),
+    average_short_game = mean(short_game, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+ggplot(player_year_data, aes(x = year, y = average_finish, color = player)) +
+  geom_line(linewidth = 1.1) +
+  geom_point(size = 2) +
+  theme_minimal(base_size = 13) +
+  labs(
+    title = "Average Finish Over Time",
+    subtitle = "Lower finish means better performance",
+    x = "Year",
+    y = "Average Finish",
+    color = "Player"
+  )
+```
+
+## Player-Level Interpretation
+
+The player comparison shows that elite golfers can have different performance profiles. Some players may gain more strokes through ball-striking, while others may rely more on short game or putting.
+
+The most useful graph is the strokes gained profile by player because it shows each player's strengths across off-the-tee, approach, around-the-green, and putting.
+
+If Bryson DeChambeau or Scottie Scheffler have higher average ball-striking values, this supports the idea that their success is strongly connected to long-game performance. If Rory McIlroy, Tiger Woods, or Phil Mickelson have more even values across categories, this suggests a more balanced style of play.
+
+Overall, this player-level section makes the project stronger because it connects the statistical model to real golfers that people recognize.
